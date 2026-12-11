@@ -18,6 +18,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
@@ -72,6 +76,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -159,6 +164,7 @@ fun KataKlikApp(activity: MainActivity) {
     var showVocab by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showServer by remember { mutableStateOf(false) }
+    var showDownloads by remember { mutableStateOf(false) }
     var linkText by remember { mutableStateOf(prefs.getString("lastLink", "") ?: "") }
     // Dibuka dari app lain sebagai external player (Stremio / Open with)? Langsung masuk player.
     val initialExt = remember { if (torrentLinkFrom(activity.intent) != null) null else External.parse(ctx, activity.intent) }
@@ -339,6 +345,25 @@ fun KataKlikApp(activity: MainActivity) {
                 if (t != null) torr = t
             }
             delay(1000)
+        }
+    }
+
+    // Mesin torrent selalu hangat: nyalakan saat app dibuka, jaga tetap hidup selama app terbuka / player menyala.
+    // Default cache baku 60 MB / read ahead 90% / preload 10% dipasang sekali.
+    LaunchedEffect(Unit) {
+        while (true) {
+            withContext(Dispatchers.IO) {
+                try {
+                    if (TorrServer.isInstalled(ctx) && TorrApi.echo().isEmpty()) TorrServer.ensureRunning(ctx, 25)
+                    if (!prefs.getBoolean("torr_defaults_v2", false) && TorrApi.echo().isNotEmpty()) {
+                        val j = TorrApi.settings()
+                        j.put("CacheSize", 60L * 1048576L).put("ReaderReadAHead", 90).put("PreloadCache", 10)
+                        TorrApi.setSettings(j)
+                        prefs.edit().putBoolean("torr_defaults_v2", true).apply()
+                    }
+                } catch (_: Exception) {}
+            }
+            delay(if (inPlayer) 6000L else 15000L)
         }
     }
 
@@ -683,6 +708,30 @@ fun KataKlikApp(activity: MainActivity) {
         }
     }
 
+    // Simpan subtitle yang diunduh/dipilih manual ke file lalu pasang.
+    fun storeSubtitle(v: VideoItem, bytes: ByteArray, online: Boolean) {
+        val base = v.name.substringBeforeLast('.')
+        var saved: File? = null
+        if (online && v.torrFile == null && !v.uri.isRemote()) {
+            val dir = File(v.path).parentFile
+            if (dir != null) {
+                var target = File(dir, "$base.srt")
+                if (target.exists()) target = File(dir, "$base.en.srt")
+                try { target.writeBytes(bytes); saved = target } catch (_: Exception) {}
+            }
+        }
+        if (saved == null) {
+            try {
+                val d = File(ctx.filesDir, "subs").apply { mkdirs() }
+                val f = File(d, "${v.path.hashCode()}.srt")
+                f.writeBytes(bytes); saved = f
+            } catch (_: Exception) {}
+        }
+        if (applySrt(decodeSubtitle(bytes), saved?.absolutePath) && online && saved != null) {
+            Toast.makeText(ctx, "Tersimpan: ${saved.name}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     /** Muat subtitle untuk video: sumber "bawaan video" atau "subtitle luar" sesuai pengaturan. */
     suspend fun loadSubsFor(v: VideoItem) {
         // Subtitle kiriman app pemanggil / subtitle di dalam torrent dipakai lebih dulu.
@@ -732,8 +781,18 @@ fun KataKlikApp(activity: MainActivity) {
         }
         val saved = prefs.getString("sub:${v.path}", null)
         val auto = withContext(Dispatchers.IO) { findAutoSub(saved, v) }
-        val ok = auto != null && applySrt(decodeSubtitle(auto.second), auto.first)
-        if (!ok) subDialog = true
+        if (auto != null && applySrt(decodeSubtitle(auto.second), auto.first)) return
+        // Tidak ada di dalam video / file: langsung ambil dari addon OpenSubtitles (Stremio), tanpa bertanya.
+        val hits = withContext(Dispatchers.IO) { try { OpenSubs.searchStremio(v) } catch (_: Exception) { emptyList() } }
+        for (h in hits.take(3)) {
+            val bytes = withContext(Dispatchers.IO) { try { OpenSubs.downloadHit(OpenSubs.creds(ctx), h) } catch (_: Exception) { null } }
+            if (bytes != null && parseSrt(decodeSubtitle(bytes)).isNotEmpty()) {
+                storeSubtitle(v, bytes, true)
+                return
+            }
+        }
+        // Addon tidak menemukan apa pun: baru tampilkan pilihan manual.
+        subDialog = true
     }
 
     // Video dipilih -> player muncul. Untuk torrent: preload dulu. Lalu lanjut dari posisi terakhir dan muat subtitle.
@@ -750,7 +809,7 @@ fun KataKlikApp(activity: MainActivity) {
                 val cfg = withContext(Dispatchers.IO) {
                     try {
                         val j = TorrApi.settings()
-                        CacheCfg(j.optLong("CacheSize", 100L * 1048576L), j.optInt("ReaderReadAHead", 90), j.optInt("PreloadCache", 2))
+                        CacheCfg(j.optLong("CacheSize", 60L * 1048576L), j.optInt("ReaderReadAHead", 90), j.optInt("PreloadCache", 10))
                     } catch (_: Exception) { null }
                 }
                 cacheCfg = cfg
@@ -844,30 +903,6 @@ fun KataKlikApp(activity: MainActivity) {
         scope.launch { loadSubsFor(v) }
     }
 
-    // Simpan subtitle yang diunduh/dipilih manual ke file lalu pasang.
-    fun storeSubtitle(v: VideoItem, bytes: ByteArray, online: Boolean) {
-        val base = v.name.substringBeforeLast('.')
-        var saved: File? = null
-        if (online && v.torrFile == null && !v.uri.isRemote()) {
-            val dir = File(v.path).parentFile
-            if (dir != null) {
-                var target = File(dir, "$base.srt")
-                if (target.exists()) target = File(dir, "$base.en.srt")
-                try { target.writeBytes(bytes); saved = target } catch (_: Exception) {}
-            }
-        }
-        if (saved == null) {
-            try {
-                val d = File(ctx.filesDir, "subs").apply { mkdirs() }
-                val f = File(d, "${v.path.hashCode()}.srt")
-                f.writeBytes(bytes); saved = f
-            } catch (_: Exception) {}
-        }
-        if (applySrt(decodeSubtitle(bytes), saved?.absolutePath) && online && saved != null) {
-            Toast.makeText(ctx, "Tersimpan: ${saved.name}", Toast.LENGTH_SHORT).show()
-        }
-    }
-
     val pickSrt = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             try {
@@ -926,14 +961,35 @@ fun KataKlikApp(activity: MainActivity) {
         player.play()
     }
 
-    fun previousSubtitle() {
-        if (cues.isEmpty()) { player.setTime(max(0L, player.time - 5000)); player.play(); return }
+    /** Mundur [back] subtitle. Status play/pause tidak diubah. */
+    fun previousSubtitle(back: Int = 1) {
+        if (cues.isEmpty()) { player.setTime(max(0L, player.time - 5000L * back)); return }
         val t = player.time / 1000.0
         var cur = cues.indexOfFirst { t >= it.start && t <= it.end }
         if (cur < 0) { cur = 0; for (i in cues.indices) { if (cues[i].start < t) cur = i else break } }
-        player.setTime((cues[max(0, cur - 1)].start * 1000).toLong())
+        player.setTime((cues[max(0, cur - back)].start * 1000).toLong())
         curIdx = -1
-        player.play()
+    }
+
+    // Hitung ketukan beruntun (debounce 300 ms): 1x = play/pause, Nx = mundur (N-1) subtitle.
+    val tapCount = remember { IntArray(1) }
+    val tapJob = remember { arrayOfNulls<Job>(1) }
+    val ripples = remember { mutableStateListOf<TapRippleData>() }
+    val rippleSeq = remember { LongArray(1) }
+    fun registerTap(pos: Offset) {
+        if (suppressTap) { suppressTap = false; return }
+        if (popupOpen) return
+        rippleSeq[0]++
+        ripples.add(TapRippleData(rippleSeq[0], pos))
+        tapCount[0]++
+        tapJob[0]?.cancel()
+        tapJob[0] = scope.launch {
+            delay(300)
+            val n = tapCount[0]
+            tapCount[0] = 0
+            if (n == 1) { if (player.isPlaying) player.pause() else player.play() }
+            else if (n >= 2) previousSubtitle(n - 1)
+        }
     }
 
     fun setDecode(software: Boolean) {
@@ -957,6 +1013,7 @@ fun KataKlikApp(activity: MainActivity) {
                 else if (popupOpen) closePopup()
                 else closePlayer()
             showServer -> showServer = false
+            showDownloads -> showDownloads = false
             showSettings -> showSettings = false
             showVocab -> showVocab = false
             else -> confirmExit = true
@@ -991,30 +1048,31 @@ fun KataKlikApp(activity: MainActivity) {
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).clickable {
+                    Modifier.bounceClick {
                         if (suppressTap) suppressTap = false
                         else { if (player.isPlaying) player.pause() else player.play() }
-                    },
+                    }.size(44.dp),
                     contentAlignment = Alignment.Center
-                ) { if (playing) PauseIcon(Color.White, 20.dp) else PlayIcon(Color.White, 20.dp) }
+                ) {
+                    androidx.compose.animation.Crossfade(playing, animationSpec = tween(160), label = "pp") { p ->
+                        if (p) PauseIcon(Color.White, 20.dp) else PlayIcon(Color.White, 20.dp)
+                    }
+                }
                 Spacer(Modifier.width(6.dp))
                 Text("${fmtTime(posMs)} / ${fmtTime(lenMs)}", color = Color.White, fontSize = 14.sp)
                 Spacer(Modifier.weight(1f))
                 if (playlist.size > 1) {
                     Box(
-                        Modifier.padding(start = 6.dp).size(40.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x33FFFFFF))
-                            .clickable { playlistOpen = true },
+                        Modifier.padding(start = 6.dp).bounceClick { playlistOpen = true }.size(40.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x33FFFFFF)),
                         contentAlignment = Alignment.Center
                     ) { ListIcon(Color.White) }
                 }
                 Box(
-                    Modifier.padding(start = 6.dp).size(40.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x33FFFFFF))
-                        .clickable { setDecode(!s.softwareDecode) },
+                    Modifier.padding(start = 6.dp).bounceClick { setDecode(!s.softwareDecode) }.size(40.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x33FFFFFF)),
                     contentAlignment = Alignment.Center
                 ) { Text(if (s.softwareDecode) "SW" else "HW", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
                 Box(
-                    Modifier.padding(start = 6.dp).size(40.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x33FFFFFF))
-                        .clickable { setFill(!s.fill) },
+                    Modifier.padding(start = 6.dp).bounceClick { setFill(!s.fill) }.size(40.dp).clip(RoundedCornerShape(10.dp)).background(Color(0x33FFFFFF)),
                     contentAlignment = Alignment.Center
                 ) { FitFillIcon(s.fill, Color.White) }
             }
@@ -1129,13 +1187,23 @@ fun KataKlikApp(activity: MainActivity) {
                     Box(
                         Modifier.fillMaxSize()
                             .pointerInput(Unit) {
-                                detectTapGestures(
-                                    onTap = {
-                                        if (suppressTap) suppressTap = false
-                                        else if (!popupOpen) { if (player.isPlaying) player.pause() else player.play() }
-                                    },
-                                    onDoubleTap = { previousSubtitle() }
-                                )
+                                // Ketukan satu jari saja (cubit 2 jari / geser / tekan lama tidak dihitung)
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val slop = viewConfiguration.touchSlop
+                                    var tap = true
+                                    while (true) {
+                                        val ev = awaitPointerEvent()
+                                        if (ev.changes.size > 1) tap = false
+                                        val c = ev.changes.firstOrNull { it.id == down.id }
+                                        if (c != null) {
+                                            if ((c.position - down.position).getDistance() > slop) tap = false
+                                            if (c.uptimeMillis - down.uptimeMillis > 400L) tap = false
+                                        }
+                                        if (!ev.changes.any { it.pressed }) break
+                                    }
+                                    if (tap) registerTap(down.position)
+                                }
                             }
                             .pointerInput(Unit) {
                                 // Geser vertikal di 20% sisi kiri layar = kecerahan
@@ -1176,8 +1244,14 @@ fun KataKlikApp(activity: MainActivity) {
                                 }
                             }
                     )
-                    if (showControls) {
-                        Controls(Modifier.align(Alignment.BottomCenter).fillMaxWidth())
+                    for (r in ripples.toList()) key(r.id) { TapRipple(r.pos) { ripples.remove(r) } }
+                    AnimatedVisibility(
+                        visible = showControls,
+                        enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 3 },
+                        exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 3 },
+                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    ) {
+                        Controls(Modifier.fillMaxWidth())
                     }
                     if (modeToast.isNotEmpty()) {
                         Text(
@@ -1188,7 +1262,7 @@ fun KataKlikApp(activity: MainActivity) {
                     }
                     if (caption.isNotEmpty()) {
                         CaptionView(
-                            Modifier.align(Alignment.BottomCenter).padding(bottom = (s.capBottom + (if (showControls) 96 else 0)).dp).fillMaxWidth(0.94f),
+                            Modifier.align(Alignment.BottomCenter).padding(bottom = s.capBottom.dp + animateDpAsState(if (showControls) 96.dp else 0.dp, tween(200), label = "capOff").value).fillMaxWidth(0.94f),
                             s.capSize.sp
                         )
                     }
@@ -1208,8 +1282,7 @@ fun KataKlikApp(activity: MainActivity) {
                         if (s.showTools) {
                             // Satu tombol "Setting": buka subtitle, posisi, ukuran, track audio, dekode, layar, preload
                             Row(
-                                Modifier.height(36.dp).clip(RoundedCornerShape(18.dp))
-                                    .clickable { panelOpen = true; showControls = false }
+                                Modifier.bounceClick { panelOpen = true; showControls = false }.height(36.dp).clip(RoundedCornerShape(18.dp))
                                     .padding(horizontal = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -1274,6 +1347,7 @@ fun KataKlikApp(activity: MainActivity) {
             }
 
             showServer -> ServerScreen(onBack = { showServer = false })
+            showDownloads -> DownloadScreen(onBack = { showDownloads = false })
 
             showSettings -> SettingsScreen(
                 s = s,
@@ -1303,7 +1377,8 @@ fun KataKlikApp(activity: MainActivity) {
                 onPlay = { startTorrent(linkText) },
                 onVocab = { showVocab = true },
                 onSettings = { showSettings = true },
-                onServer = { showServer = true }
+                onServer = { showServer = true },
+                onDownloads = { showDownloads = true }
             )
         }
     }

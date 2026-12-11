@@ -61,7 +61,8 @@ fun HomeScreen(
     onPlay: () -> Unit,
     onVocab: () -> Unit,
     onSettings: () -> Unit,
-    onServer: () -> Unit
+    onServer: () -> Unit,
+    onDownloads: () -> Unit
 ) {
     val ctx = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -88,6 +89,7 @@ fun HomeScreen(
                     DropdownMenuItem(text = { Text("Kosakata") }, onClick = { menu = false; onVocab() })
                     DropdownMenuItem(text = { Text("Pengaturan") }, onClick = { menu = false; onSettings() })
                     DropdownMenuItem(text = { Text("TorrServer") }, onClick = { menu = false; onServer() })
+                    DropdownMenuItem(text = { Text("Download Manager") }, onClick = { menu = false; onDownloads() })
                 }
             }
         }
@@ -494,7 +496,7 @@ fun TorrStatusPanel(
     t: TorrInfo?, title: String, size: Long, cfg: CacheCfg?, behind: Long?, ahead: Long?, modifier: Modifier = Modifier
 ) {
     Column(
-        modifier.width(250.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xCC1C1E24))
+        modifier.width(290.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xCC1C1E24))
             .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
         Text(
@@ -522,7 +524,33 @@ fun TorrStatusPanel(
             )
         }
         if (cfg != null) {
+            val preCap = (cfg.bytes * cfg.preloadPct.coerceIn(0, 100) / 100).coerceAtLeast(1L)
+            val pf = ((ahead ?: 0L).toFloat() / preCap).coerceIn(0f, 1f)
+            val pAnim by androidx.compose.animation.core.animateFloatAsState(pf, androidx.compose.animation.core.tween(350), label = "preP")
+            val pulse = androidx.compose.animation.core.rememberInfiniteTransition(label = "pulse")
+            val glow by pulse.animateFloat(
+                0.55f, 1f,
+                androidx.compose.animation.core.infiniteRepeatable(
+                    androidx.compose.animation.core.tween(700), androidx.compose.animation.core.RepeatMode.Reverse
+                ),
+                label = "glow"
+            )
             Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (pf >= 1f) "Preload selesai" else "Preload ${(pf * 100).toInt()}%",
+                    color = PreloadCol, fontSize = 10.sp, fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.width(6.dp))
+                Box(Modifier.weight(1f).height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color(0x33FFFFFF))) {
+                    Box(
+                        Modifier.fillMaxHeight().fillMaxWidth(pAnim).background(PreloadCol.copy(alpha = if (pf >= 1f) 1f else glow))
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Text("${fmtBytes(minOf(ahead ?: 0L, preCap))}/${fmtBytes(preCap)}", color = Color(0xFFC9CDD6), fontSize = 10.sp, maxLines = 1)
+            }
+            Spacer(Modifier.height(5.dp))
             CacheBar(cfg, behind, ahead, barHeight = 10.dp)
             Spacer(Modifier.height(3.dp))
             CacheLegend(cfg, behind, ahead)
@@ -639,6 +667,9 @@ fun TorrSeekBar(
     modifier: Modifier = Modifier
 ) {
     var drag by remember { mutableStateOf<Float?>(null) }
+    val thumbK by androidx.compose.animation.core.animateFloatAsState(
+        if (drag != null) 1.4f else 1f, androidx.compose.animation.core.tween(120), label = "thumb"
+    )
     val frac: Float = drag ?: if (lenMs > 0) (posMs.toFloat() / lenMs).coerceIn(0f, 1f) else 0f
 
     Canvas(
@@ -699,7 +730,7 @@ fun TorrSeekBar(
             val bx = pad + (bufferEndMs.toFloat() / lenMs).coerceIn(0f, 1f) * w
             if (bx > tx) drawRect(SeekBuffer, Offset(tx, top), Size(bx - tx, h))
         }
-        drawCircle(SeekWatched.copy(alpha = 0.28f), 12.dp.toPx(), Offset(tx, cy))
-        drawCircle(SeekWatched, 7.dp.toPx(), Offset(tx, cy))
+        drawCircle(SeekWatched.copy(alpha = 0.28f), 12.dp.toPx() * thumbK, Offset(tx, cy))
+        drawCircle(SeekWatched, 7.dp.toPx() * thumbK, Offset(tx, cy))
     }
 }

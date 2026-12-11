@@ -10,8 +10,8 @@ android {
         minSdk = 24
         // targetSdk 28: agar Android 10+ mengizinkan eksekusi binary TorrServer dari data aplikasi
         targetSdk = 28
-        versionCode = 7
-        versionName = "6.1"
+        versionCode = 8
+        versionName = "6.2"
         // Hanya ARM 64-bit (LibVLC memuat semua ABI -> APK jadi sangat besar kalau tidak dibatasi)
         ndk { abiFilters += "arm64-v8a" }
     }

@@ -51,7 +51,7 @@ class AppSettings(ctx: Context) {
         set(v) { _capSize.value = v; p.edit().putFloat("capSize", v).apply() }
 
     /** true = pakai subtitle bawaan video (MKV/WebM) sebagai sumber teks ketuk-kata; false = subtitle luar (.srt). */
-    private val _useEmbedded = mutableStateOf(p.getBoolean("useEmbedded", false))
+    private val _useEmbedded = mutableStateOf(p.getBoolean("useEmbedded", true))
     var useEmbedded: Boolean
         get() = _useEmbedded.value
         set(v) { _useEmbedded.value = v; p.edit().putBoolean("useEmbedded", v).apply() }
@@ -336,9 +336,9 @@ private fun TorrSettingsSection(onServer: () -> Unit) {
     Spacer(Modifier.height(8.dp))
     CacheExplain(
         CacheCfg(
-            (cacheMb.toLongOrNull() ?: 100L).coerceAtLeast(8L) * 1048576L,
+            (cacheMb.toLongOrNull() ?: 60L).coerceAtLeast(8L) * 1048576L,
             (readAhead.toIntOrNull() ?: 90).coerceIn(5, 100),
-            (preloadCache.toIntOrNull() ?: 2).coerceIn(0, 100)
+            (preloadCache.toIntOrNull() ?: 10).coerceIn(0, 100)
         )
     )
     Spacer(Modifier.height(10.dp))

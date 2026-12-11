@@ -18,6 +18,14 @@ Pemutar torrent (mesin **TorrServer**) + pemutar video LibVLC + terjemah subtitl
 - **Mulai putar** begitu Preload (mis. 2%) terisi, tanpa menunggu sisanya.
 - **Info status** torrent di pojok player (nama, peers/seeds, down/up, size, bar cache berisi air). Sembunyi otomatis setelah preload; tampilkan lagi lewat Setting > Info status torrent (paling atas).
 
+## Yang baru di v6.2
+- **Ketukan di player** (debounce 300 ms): 1x = play/pause, 2x = mundur 1 subtitle, 3x = mundur 2, dst (status play/pause tetap). Ada riak lingkaran di titik sentuh. Cubit 2 jari tetap jalan.
+- **Tool Download Manager** (menu titik tiga): maks 5 item, terbaru di atas, diproses dari bawah, 2 aktif sekaligus. Berjalan di latar (service + wake lock) dengan notifikasi progres MB/s atau KB/s. Tombol "Anti mati" untuk mengecualikan dari penghemat baterai.
+- **Subtitle otomatis**: dari dalam video, lalu file di sebelahnya, lalu addon OpenSubtitles (Stremio) langsung dipasang; baru bila tidak ketemu, muncul pilihan manual.
+- **Mesin torrent selalu hangat** selama app terbuka. Default cache 60 MB / read ahead 90% / preload 10%.
+- Kecepatan di semua info memakai MB/s atau KB/s. Panel status punya baris progres preload beranimasi.
+- Animasi halus pada kontrol player. Terjemahan tetap Inggris ke Indonesia.
+
 ## Cara pakai
 1. Buka app > titik tiga > **TorrServer** > **Install / update server** (perlu internet, sekali saja).
 2. Kembali ke depan, tempel magnet, tekan **Play**.

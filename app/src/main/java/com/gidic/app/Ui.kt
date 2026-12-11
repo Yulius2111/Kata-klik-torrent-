@@ -8,6 +8,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.composed
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -256,3 +262,32 @@ internal fun ListIcon(color: Color) = Canvas(Modifier.size(22.dp)) {
 internal fun ViewedDot(modifier: Modifier = Modifier) = Box(
     modifier.size(10.dp).clip(androidx.compose.foundation.shape.CircleShape).background(Accent)
 )
+
+// ======================= Gesture ketukan & animasi halus =======================
+
+class TapRippleData(val id: Long, val pos: androidx.compose.ui.geometry.Offset)
+
+/** Riak lingkaran di titik sentuh: membesar dan memudar 300 ms (ease-out). Tidak menangkap sentuhan. */
+@Composable
+internal fun TapRipple(pos: androidx.compose.ui.geometry.Offset, onDone: () -> Unit) {
+    val prog = remember { androidx.compose.animation.core.Animatable(0f) }
+    val maxR = with(androidx.compose.ui.platform.LocalDensity.current) { 100.dp.toPx() }
+    LaunchedEffect(Unit) {
+        prog.animateTo(1f, androidx.compose.animation.core.tween(300, easing = androidx.compose.animation.core.LinearOutSlowInEasing))
+        onDone()
+    }
+    Canvas(Modifier.fillMaxSize()) {
+        drawCircle(Color.White.copy(alpha = 0.45f * (1f - prog.value)), radius = maxR * prog.value, center = pos)
+    }
+}
+
+/** Klik dengan efek menekan (mengecil sedikit lalu kembali). Taruh PERTAMA di rantai modifier. */
+internal fun Modifier.bounceClick(onClick: () -> Unit): Modifier = composed {
+    val src = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val sc by androidx.compose.animation.core.animateFloatAsState(
+        if (pressed) 0.88f else 1f, androidx.compose.animation.core.tween(110), label = "bounce"
+    )
+    this.graphicsLayer { scaleX = sc; scaleY = sc }
+        .clickable(interactionSource = src, indication = null, onClick = onClick)
+}

@@ -70,16 +70,8 @@ fun fmtBytes(b: Long): String {
     return "%.1f %sB".format(v, units[i])
 }
 
-/** Kecepatan dalam bit per detik (seperti aplikasi TorrServe): 985.6 bps, 5.7 Mbps. */
-fun fmtSpeed(bytesPerSec: Double): String {
-    val bits = bytesPerSec * 8
-    if (bits < 1000) return "%.1f bps".format(bits)
-    val units = "KMGTPE"
-    var v = bits / 1000.0
-    var i = 0
-    while (v >= 1000.0 && i < units.length - 1) { v /= 1000.0; i++ }
-    return "%.1f %sbps".format(v, units[i])
-}
+/** Kecepatan dalam byte: KB/s atau MB/s. */
+fun fmtSpeed(bytesPerSec: Double): String = fmtRate(bytesPerSec)
 
 fun statLabel(t: TorrInfo?): String = when (t?.stat) {
     T_ADDED -> "TORRENT ADDED"
