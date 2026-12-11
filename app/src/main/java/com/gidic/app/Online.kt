@@ -42,7 +42,7 @@ import java.nio.ByteOrder
 
 /** Klien OpenSubtitles REST API (opensubtitles.com). Hanya subtitle bahasa Inggris. */
 object OpenSubs {
-    private const val UA = "KataKlik v5.0"
+    private const val UA = "KlikTorrentEngine v6.1"
     private const val DEFAULT_HOST = "api.opensubtitles.com"
 
     data class Creds(val key: String, val user: String, val pass: String)
@@ -51,7 +51,9 @@ object OpenSubs {
         val release: String,
         val downloads: Int,
         val hashMatch: Boolean,
-        val machine: Boolean
+        val machine: Boolean,
+        val url: String? = null,
+        val lang: String = "en"
     )
     data class Guess(val title: String, val season: Int?, val episode: Int?, val year: Int?)
 
@@ -185,6 +187,104 @@ object OpenSubs {
         return out
     }
 
+    // ---------- Stremio OpenSubtitles (bawaan, tanpa akun) ----------
+    private const val STREMIO_V3 = "https://opensubtitles-v3.strem.io"
+    private const val STREMIO_V1 = "https://opensubtitles.strem.io/stremio/v1"
+    private const val CINEMETA = "https://v3-cinemeta.strem.io"
+
+    private fun enc(x: String) = URLEncoder.encode(x, "UTF-8").replace("+", "%20")
+
+    private fun httpBytes(url: String, timeout: Int = 15000): ByteArray {
+        var u = url
+        for (i in 0 until 6) {
+            val c = URL(u).openConnection() as HttpURLConnection
+            try {
+                c.connectTimeout = timeout; c.readTimeout = timeout + 10000
+                c.instanceFollowRedirects = false
+                c.setRequestProperty("User-Agent", UA)
+                val code = c.responseCode
+                if (code in 300..399) {
+                    val loc = c.getHeaderField("Location") ?: throw Exception("Redirect tanpa tujuan")
+                    u = URL(URL(u), loc).toString(); continue
+                }
+                if (code !in 200..299) throw Exception("HTTP $code")
+                return c.inputStream.use { it.readBytes() }
+            } finally { c.disconnect() }
+        }
+        throw Exception("Terlalu banyak redirect")
+    }
+
+    private val imdbCache = HashMap<String, String>()
+
+    /** Cari id IMDB lewat Cinemeta (katalog Stremio). */
+    private fun imdbId(g: Guess): String? {
+        val type = if (g.season != null && g.episode != null) "series" else "movie"
+        val key = "$type|${g.title.lowercase()}|${g.year}"
+        imdbCache[key]?.let { return it }
+        val text = String(httpBytes("$CINEMETA/catalog/$type/top/search=${enc(g.title)}.json"))
+        val metas = JSONObject(text).optJSONArray("metas") ?: return null
+        var pick: String? = null
+        for (i in 0 until metas.length()) {
+            val m = metas.getJSONObject(i)
+            val id = m.optString("id")
+            if (!id.startsWith("tt")) continue
+            if (g.year != null && m.optString("releaseInfo").startsWith(g.year.toString())) { pick = id; break }
+            if (pick == null) pick = id
+        }
+        if (pick != null) imdbCache[key] = pick
+        return pick
+    }
+
+    private fun isEnglish(l: String) = l.equals("eng", true) || l.equals("en", true) || l.equals("english", true)
+
+    private fun stremioV3(imdb: String, g: Guess, fileName: String): List<Hit> {
+        val type = if (g.season != null && g.episode != null) "series" else "movie"
+        val id = if (type == "series") "$imdb:${g.season}:${g.episode}" else imdb
+        val text = String(httpBytes("$STREMIO_V3/subtitles/$type/$id/filename=${enc(fileName)}.json"))
+        val arr = JSONObject(text).optJSONArray("subtitles") ?: return emptyList()
+        val out = ArrayList<Hit>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val url = o.optString("url"); if (url.isEmpty()) continue
+            val lang = o.optString("lang")
+            if (!isEnglish(lang)) continue
+            val sid = o.optString("id")
+            out.add(Hit(sid.toLongOrNull() ?: url.hashCode().toLong(), "Subtitle #${sid.ifEmpty { (i + 1).toString() }} · ${o.optString("SubEncoding", "UTF-8")}", 0, false, false, url, "en"))
+        }
+        return out
+    }
+
+    private fun stremioV1(imdb: String, g: Guess): List<Hit> {
+        val item = if (g.season != null && g.episode != null) "$imdb ${g.season} ${g.episode}" else imdb
+        val body = JSONObject()
+            .put("jsonrpc", "2.0").put("id", 1).put("method", "subtitles.find")
+            .put("params", org.json.JSONArray().put(JSONObject.NULL).put(JSONObject().put("query", JSONObject().put("itemHash", item))))
+            .toString()
+        val b64 = android.util.Base64.encodeToString(body.toByteArray(), android.util.Base64.NO_WRAP)
+        val text = String(httpBytes("$STREMIO_V1/q.json?b=${enc(b64)}"))
+        val res = JSONObject(text).optJSONObject("result")
+        val arr = res?.optJSONArray("all") ?: return emptyList()
+        val out = ArrayList<Hit>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val url = o.optString("url"); if (url.isEmpty()) continue
+            if (!isEnglish(o.optString("lang"))) continue
+            val sid = o.optString("id")
+            out.add(Hit(sid.toLongOrNull() ?: url.hashCode().toLong(), "Subtitle #${sid.ifEmpty { (i + 1).toString() }} (cadangan)", o.optInt("downloads"), false, false, url, "en"))
+        }
+        return out
+    }
+
+    /** Default: Stremio v3, lalu Stremio v1 (lapis 2), lalu REST opensubtitles.com bila API key diisi. */
+    fun searchStremio(v: VideoItem): List<Hit> {
+        val g = guess(v.name)
+        val imdb = imdbId(g) ?: return emptyList()
+        try { val r = stremioV3(imdb, g, v.name); if (r.isNotEmpty()) return r } catch (_: Exception) {}
+        return try { stremioV1(imdb, g) } catch (_: Exception) { emptyList() }
+    }
+
+    fun downloadHit(c: Creds, h: Hit): ByteArray = if (h.url != null) httpBytes(h.url, 20000) else download(c, h.fileId)
+
     /** Cari subtitle English: lewat hash file (paling cocok) lalu lewat nama file. Tidak memakai kuota unduhan. */
     fun searchFor(ctx: Context, v: VideoItem, c: Creds): List<Hit> {
         ensureLogin(c)
@@ -299,16 +399,13 @@ fun OnlineSubtitleDialog(video: VideoItem, onBack: () -> Unit, onDownloaded: (By
     LaunchedEffect(video.id, reload) {
         val c = OpenSubs.creds(ctx)
         hits = emptyList()
-        if (c.key.isBlank()) {
-            error = "Isi API key OpenSubtitles dulu lewat tombol Akun."
-            loading = false
-            return@LaunchedEffect
-        }
         loading = true
         error = null
         try {
-            hits = withContext(Dispatchers.IO) { OpenSubs.searchFor(ctx, video, c) }
-            if (hits.isEmpty()) error = "Subtitle bahasa Inggris tidak ditemukan."
+            var r: List<OpenSubs.Hit> = try { withContext(Dispatchers.IO) { OpenSubs.searchStremio(video) } } catch (_: Exception) { emptyList() }
+            if (r.isEmpty() && c.key.isNotBlank()) r = withContext(Dispatchers.IO) { OpenSubs.searchFor(ctx, video, c) }
+            hits = r
+            if (hits.isEmpty()) error = "Subtitle bahasa Inggris tidak ditemukan. Cek koneksi internet."
         } catch (e: Exception) {
             error = e.message ?: "Gagal mencari. Cek koneksi internet."
         }
@@ -330,7 +427,7 @@ fun OnlineSubtitleDialog(video: VideoItem, onBack: () -> Unit, onDownloaded: (By
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)
             )
             Text(
-                if (account.user.isNotBlank()) "Login: ${account.user}" else "Tanpa login (kuota unduhan kecil)",
+                "Sumber: Stremio OpenSubtitles (cadangan: layer 2" + if (account.key.isNotBlank()) ", lalu akun)" else ")",
                 color = Muted, fontSize = 11.sp, textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 6.dp)
             )
@@ -353,7 +450,7 @@ fun OnlineSubtitleDialog(video: VideoItem, onBack: () -> Unit, onDownloaded: (By
                                                 error = null
                                                 scope.launch {
                                                     try {
-                                                        val bytes = withContext(Dispatchers.IO) { OpenSubs.download(OpenSubs.creds(ctx), h.fileId) }
+                                                        val bytes = withContext(Dispatchers.IO) { OpenSubs.downloadHit(OpenSubs.creds(ctx), h) }
                                                         downloading = -1L
                                                         onDownloaded(bytes)
                                                     } catch (e: Exception) {
@@ -368,7 +465,7 @@ fun OnlineSubtitleDialog(video: VideoItem, onBack: () -> Unit, onDownloaded: (By
                                     Text(h.release, color = Color.White, fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     val info = buildList {
                                         if (h.hashMatch) add("Cocok dengan file video")
-                                        add("${h.downloads} unduhan")
+                                        if (h.downloads > 0) add("${h.downloads} unduhan")
                                         if (h.machine) add("terjemahan mesin")
                                     }.joinToString(" · ")
                                     Text(info, color = if (h.hashMatch) Accent else Muted, fontSize = 12.sp)

@@ -6,12 +6,12 @@ android {
     namespace = "com.gidic.app"
     compileSdk = 34
     defaultConfig {
-        applicationId = "com.gidic.kataklik"
+        applicationId = "com.gidic.kliktorrent"
         minSdk = 24
         // targetSdk 28: agar Android 10+ mengizinkan eksekusi binary TorrServer dari data aplikasi
         targetSdk = 28
-        versionCode = 6
-        versionName = "6.0"
+        versionCode = 7
+        versionName = "6.1"
         // Hanya ARM 64-bit (LibVLC memuat semua ABI -> APK jadi sangat besar kalau tidak dibatasi)
         ndk { abiFilters += "arm64-v8a" }
     }
@@ -19,10 +19,10 @@ android {
     // Kunci tetap: build baru bisa menimpa app lama tanpa uninstall (data dan model aman)
     signingConfigs {
         getByName("debug") {
-            storeFile = file("kataklik.keystore")
-            storePassword = "kataklik123"
-            keyAlias = "kataklik"
-            keyPassword = "kataklik123"
+            storeFile = file("kliktorrent.keystore")
+            storePassword = "kliktorrent123"
+            keyAlias = "kliktorrent"
+            keyPassword = "kliktorrent123"
         }
     }
     buildTypes {

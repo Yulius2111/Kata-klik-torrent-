@@ -126,6 +126,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Thread { try { TorrServer.restore(applicationContext) } catch (_: Exception) {} }.start()
         setContent { MaterialTheme(colorScheme = darkColorScheme(primary = Accent)) { KataKlikApp(this) } }
     }
 
@@ -185,6 +186,10 @@ fun KataKlikApp(activity: MainActivity) {
     var torrViewed by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var preloading by remember { mutableStateOf(false) }
     var preload by remember { mutableStateOf<TorrInfo?>(null) }
+    var statusVisible by remember { mutableStateOf(true) }
+    var cacheCfg by remember { mutableStateOf<CacheCfg?>(null) }
+    var fillBehind by remember { mutableLongStateOf(0L) }
+    var fillAhead by remember { mutableLongStateOf(0L) }
 
     // ---------- State player ----------
     var playing by remember { mutableStateOf(false) }
@@ -317,14 +322,22 @@ fun KataKlikApp(activity: MainActivity) {
         }
     }
 
-    // Garis buffer di seek bar: seberapa jauh data torrent sudah terunduh di depan posisi putar.
-    LaunchedEffect(current, showControls) {
+    // Buffer di seek bar + isi bar cache + status torrent (peers, speed) selama diputar.
+    LaunchedEffect(current, showControls, statusVisible) {
         val v = current
         val tf = v?.torrFile
-        if (v == null || tf == null || !showControls) return@LaunchedEffect
+        if (v == null || tf == null || !(showControls || statusVisible)) return@LaunchedEffect
         while (true) {
             val c = withContext(Dispatchers.IO) { TorrApi.cache(v.torrHash) }
-            bufferEnd = if (c != null && lenMs > 0) TorrApi.bufferEndMs(c, tf, posMs, lenMs) else posMs
+            if (c != null) {
+                bufferEnd = if (lenMs > 0) TorrApi.bufferEndMs(c, tf, posMs, lenMs) else posMs
+                val f = TorrApi.cacheFill(c, tf, TorrApi.posByte(tf, posMs, lenMs))
+                fillBehind = f.first; fillAhead = f.second
+            } else bufferEnd = posMs
+            if (!preloading && statusVisible) {
+                val t = withContext(Dispatchers.IO) { try { TorrApi.get(v.torrHash) } catch (_: Exception) { null } }
+                if (t != null) torr = t
+            }
             delay(1000)
         }
     }
@@ -732,6 +745,16 @@ fun KataKlikApp(activity: MainActivity) {
             if (tf != null) {
                 preloading = true
                 preload = torr
+                statusVisible = s.showPreload
+                fillBehind = 0L; fillAhead = 0L
+                val cfg = withContext(Dispatchers.IO) {
+                    try {
+                        val j = TorrApi.settings()
+                        CacheCfg(j.optLong("CacheSize", 100L * 1048576L), j.optInt("ReaderReadAHead", 90), j.optInt("PreloadCache", 2))
+                    } catch (_: Exception) { null }
+                }
+                cacheCfg = cfg
+                val startByte = TorrApi.posByte(tf, 0L, 0L)
                 try {
                     val job = scope.launch(Dispatchers.IO) { TorrApi.preload(v.torrHash, tf) }
                     delay(300)
@@ -746,6 +769,13 @@ fun KataKlikApp(activity: MainActivity) {
                         } else {
                             fails = 0
                             preload = t; torr = t
+                            val c = withContext(Dispatchers.IO) { TorrApi.cache(v.torrHash) }
+                            if (c != null) {
+                                val f = TorrApi.cacheFill(c, tf, startByte)
+                                fillBehind = f.first; fillAhead = f.second
+                                // Preload (mis. 2%) sudah terisi: langsung putar, tidak menunggu sisanya.
+                                if (cfg != null && cfg.preloadPct > 0 && f.second >= cfg.bytes * cfg.preloadPct / 100) break
+                            }
                             if (t.stat == T_PRELOAD) sawPreload = true
                             if (t.stat != T_PRELOAD && (job.isCompleted || (sawPreload && t.stat == T_WORKING))) break
                         }
@@ -760,6 +790,8 @@ fun KataKlikApp(activity: MainActivity) {
                 } finally {
                     if (current == null || current == v) { preloading = false; preload = null }
                 }
+                // Info status disembunyikan otomatis setelah preload penuh; bisa ditampilkan lagi lewat Setting.
+                statusVisible = false
                 // subtitle .srt yang ikut di dalam torrent
                 val t = torr
                 if (t != null && extSubs.isEmpty()) {
@@ -1160,17 +1192,17 @@ fun KataKlikApp(activity: MainActivity) {
                             s.capSize.sp
                         )
                     }
-                    // Kartu preload torrent (peers, speed, buffer); bisa disembunyikan lewat Setting > Preload
-                    if (preloading) {
-                        val tf = current?.torrFile
-                        PreloadCard(
-                            t = preload ?: torr,
-                            title = videoName,
-                            fileName = tf?.name ?: videoName,
-                            fileSize = tf?.length ?: 0L,
-                            show = s.showPreload,
-                            modifier = Modifier.align(Alignment.Center)
+                    // Status torrent (nama, peers/seeds, speed, size, bar cache). Tampil/sembunyi lewat Setting paling atas.
+                    val curTf = current?.torrFile
+                    if (curTf != null && statusVisible) {
+                        TorrStatusPanel(
+                            t = torr, title = videoName, size = curTf.length, cfg = cacheCfg,
+                            behind = fillBehind, ahead = fillAhead,
+                            modifier = Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = 8.dp)
                         )
+                    }
+                    if (preloading) {
+                        CircularProgressIndicator(color = Accent, modifier = Modifier.align(Alignment.Center).size(34.dp), strokeWidth = 3.dp)
                     }
                     Row(Modifier.align(Alignment.TopEnd).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (s.showTools) {
@@ -1209,6 +1241,9 @@ fun KataKlikApp(activity: MainActivity) {
                         Box(Modifier.pointerInput(Unit) { detectTapGestures { } }) {
                             PlayerSettingsPanel(
                                 s = s,
+                                isTorrent = current?.torrFile != null,
+                                statusVisible = statusVisible,
+                                onStatusVisible = { statusVisible = it },
                                 audioTracks = audioList,
                                 curAudio = curAudio,
                                 onPickAudio = { id ->

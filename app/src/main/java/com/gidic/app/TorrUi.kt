@@ -28,6 +28,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -179,8 +180,24 @@ fun ServerScreen(onBack: () -> Unit) {
     var progress by remember { mutableIntStateOf(-1) }
     var hasFf by remember { mutableStateOf(TorrServer.hasFfprobe(ctx)) }
     var tick by remember { mutableIntStateOf(0) }
+    var confirmClear by remember { mutableStateOf(false) }
+
+    val permLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { tick++ }
+    fun askStorage() {
+        if (android.os.Build.VERSION.SDK_INT >= 23 &&
+            androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) permLauncher.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        else if (android.os.Build.VERSION.SDK_INT >= 30) Library.openAllFilesSettings(ctx)
+    }
+
+    LaunchedEffect(Unit) {
+        if (withContext(Dispatchers.IO) { TorrServer.store() } == null) askStorage()
+    }
 
     LaunchedEffect(tick) {
+        withContext(Dispatchers.IO) { TorrServer.restore(ctx) }
         local = "…"; remote = "…"
         val l = withContext(Dispatchers.IO) {
             if (!TorrServer.isInstalled(ctx)) "Not installed"
@@ -202,6 +219,25 @@ fun ServerScreen(onBack: () -> Unit) {
     }
 
     fun toast(m: String) = Toast.makeText(ctx, m, Toast.LENGTH_LONG).show()
+
+    if (confirmClear) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Hapus data?") },
+            text = { Text("Server, ffprobe, dan salinan di penyimpanan akan dihapus. Perlu dipasang ulang sebelum memutar torrent.") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    confirmClear = false; busy = true
+                    scope.launch {
+                        withContext(Dispatchers.IO) { TorrServer.clearData(ctx) }
+                        hasFf = false; busy = false; tick++
+                        toast("Data dihapus")
+                    }
+                }) { Text("Hapus") }
+            },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmClear = false }) { Text("Batal") } }
+        )
+    }
 
     Column(Modifier.fillMaxSize().background(Bg)) {
         TopBar("TorrServer update", onBack)
@@ -237,10 +273,26 @@ fun ServerScreen(onBack: () -> Unit) {
                     busy = false; progress = -1; tick++
                 }
             }
-            ActionBtn("Delete local server", !busy) {
+            ActionBtn("Cek data tersimpan", !busy) {
                 busy = true
                 scope.launch {
-                    withContext(Dispatchers.IO) { TorrServer.delete(ctx) }
+                    val msg = withContext(Dispatchers.IO) {
+                        val info = TorrServer.storeInfo()
+                        if (info == null) null
+                        else {
+                            val got = TorrServer.restore(ctx)
+                            val sb = StringBuilder()
+                            sb.append("Penyimpanan: server ").append(if (info.first) "ada" else "tidak ada")
+                            sb.append(", ffprobe ").append(if (info.second) "ada" else "tidak ada")
+                            if (got.isNotEmpty()) sb.append(". Dipulihkan: ").append(got.joinToString(", "))
+                            sb.toString()
+                        }
+                    }
+                    if (msg == null) {
+                        toast("Belum ada izin penyimpanan. Izinkan agar data tetap ada setelah uninstall.")
+                        askStorage()
+                    } else toast(msg)
+                    hasFf = TorrServer.hasFfprobe(ctx)
                     busy = false; tick++
                 }
             }
@@ -262,12 +314,12 @@ fun ServerScreen(onBack: () -> Unit) {
                     busy = false
                 }
             }
-            if (!hasFf) {
-                Text(
-                    "FFProbe opsional: menambah info durasi dan bitrate video.",
-                    color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp)
-                )
-            }
+            ActionBtn("Hapus data", !busy) { confirmClear = true }
+            Text(
+                (if (hasFf) "" else "FFProbe opsional: menambah info durasi dan bitrate video.\n") +
+                    "Server dan ffprobe disalin ke folder KlikTorrentEngine di penyimpanan, jadi tetap ada setelah app di-uninstall dan langsung dipakai saat dipasang lagi. Tombol Hapus data menghapus semuanya.",
+                color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp)
+            )
             Spacer(Modifier.height(32.dp))
         }
     }
@@ -330,38 +382,150 @@ fun AddDialog(info: TorrInfo?, message: String, onCancel: () -> Unit) {
     }
 }
 
-/** Kartu "PRELOAD TORRENT" di atas player selagi server memuat awal file. */
+/** Pengaturan cache TorrServer yang dipakai untuk menggambar bar: ukuran (byte), read ahead %, preload %. */
+class CacheCfg(val bytes: Long, val readAheadPct: Int, val preloadPct: Int)
+
+private val RewindCol = Color(0xFF8B6CF0)
+private val PreloadCol = Color(0xFF34D399)
+private val AheadCol = Color(0xFF22B8D8)
+
+/**
+ * Bar cache: [Rewind | Read ahead], preload = bagian awal Read ahead.
+ * Terisi seperti air (berkilau mengalir) sesuai data yang benar-benar ada di cache.
+ * behind/ahead = byte tersimpan di belakang/depan posisi putar. Tanpa behind/ahead (null) = gambar penjelasan polos.
+ */
 @Composable
-fun PreloadCard(t: TorrInfo?, title: String, fileName: String, fileSize: Long, show: Boolean, modifier: Modifier = Modifier) {
-    if (!show) {
-        Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-            CircularProgressIndicator(color = Accent, modifier = Modifier.size(34.dp), strokeWidth = 3.dp)
+fun CacheBar(cfg: CacheCfg, behind: Long?, ahead: Long?, modifier: Modifier = Modifier, barHeight: androidx.compose.ui.unit.Dp = 14.dp) {
+    val flow = androidx.compose.animation.core.rememberInfiniteTransition(label = "flow")
+    val phase by flow.animateFloat(
+        0f, 1f,
+        androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(1600, easing = androidx.compose.animation.core.LinearEasing)),
+        label = "p"
+    )
+    val ra = cfg.readAheadPct.coerceIn(0, 100)
+    val rewindFrac = (100 - ra) / 100f
+    val preFrac = (cfg.preloadPct.coerceIn(0, 100) / 100f).coerceAtMost(1f - rewindFrac)
+    val rewindCap = cfg.bytes * (100 - ra) / 100.0
+    val aheadCap = cfg.bytes * ra / 100.0
+    Canvas(modifier.fillMaxWidth().height(barHeight)) {
+        val w = size.width
+        val h = size.height
+        val r = CornerRadius(h / 2, h / 2)
+        drawRoundRect(Color(0x33FFFFFF), size = Size(w, h), cornerRadius = r)
+        val bx = w * rewindFrac
+        fun shimmer(x0: Float, x1: Float, base: Color) {
+            if (x1 - x0 < 1f) return
+            clipRect(x0, 0f, x1, h) {
+                drawRect(base, topLeft = Offset(x0, 0f), size = Size(x1 - x0, h))
+                val span = 60f
+                val sx = x0 - span + (x1 - x0 + span * 2) * phase
+                drawRect(
+                    androidx.compose.ui.graphics.Brush.horizontalGradient(
+                        listOf(Color.Transparent, Color(0x66FFFFFF), Color.Transparent), startX = sx, endX = sx + span
+                    ),
+                    topLeft = Offset(x0, 0f), size = Size(x1 - x0, h)
+                )
+            }
         }
-        return
+        if (behind != null && ahead != null) {
+            val bw = if (rewindCap > 0) (behind / rewindCap).coerceIn(0.0, 1.0).toFloat() * bx else 0f
+            shimmer(bx - bw, bx, RewindCol)
+            val aw = if (aheadCap > 0) (ahead / aheadCap).coerceIn(0.0, 1.0).toFloat() * (w - bx) else 0f
+            val px = bx + w * preFrac
+            clipRect(bx, 0f, bx + aw, h) {
+                drawRect(AheadCol, topLeft = Offset(bx, 0f), size = Size(aw, h))
+            }
+            shimmer(bx, minOf(bx + aw, px), PreloadCol)
+            if (bx + aw > px) shimmer(px, bx + aw, AheadCol)
+        } else {
+            drawRect(RewindCol, topLeft = Offset(0f, 0f), size = Size(bx, h))
+            drawRect(PreloadCol, topLeft = Offset(bx, 0f), size = Size(w * preFrac, h))
+            drawRect(AheadCol, topLeft = Offset(bx + w * preFrac, 0f), size = Size((w - bx - w * preFrac).coerceAtLeast(0f), h))
+        }
+        drawLine(Color.White, Offset(bx, 0f), Offset(bx, h), strokeWidth = 2.5f)
     }
+}
+
+@Composable
+private fun CacheLegend(cfg: CacheCfg, behind: Long?, ahead: Long?) {
+    val ra = cfg.readAheadPct.coerceIn(0, 100)
+    val rewindCap = cfg.bytes * (100 - ra) / 100
+    val aheadCap = cfg.bytes * ra / 100
+    val preCap = cfg.bytes * cfg.preloadPct.coerceIn(0, 100) / 100
+    fun part(name: String, pct: Int, cap: Long, have: Long?, col: Color) = buildAnnotatedString {
+        withStyle(SpanStyle(color = col, fontWeight = FontWeight.Bold)) { append(name) }
+        append(" $pct% ")
+        append(if (have != null) "${fmtBytes(minOf(have, cap))}/${fmtBytes(cap)}" else fmtBytes(cap))
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(part("Rewind", 100 - ra, rewindCap, behind, RewindCol), color = Color(0xFFC9CDD6), fontSize = 10.sp, maxLines = 1)
+        Text(part("Preload", cfg.preloadPct, preCap, ahead?.let { minOf(it, preCap) }, PreloadCol), color = Color(0xFFC9CDD6), fontSize = 10.sp, maxLines = 1)
+        Text(part("Ahead", ra, aheadCap, ahead, AheadCol), color = Color(0xFFC9CDD6), fontSize = 10.sp, maxLines = 1)
+    }
+}
+
+/** Penjelasan cache di Pengaturan: garis lurus sederhana + keterangan. */
+@Composable
+fun CacheExplain(cfg: CacheCfg) {
+    val ra = cfg.readAheadPct.coerceIn(0, 100)
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+        Text("Cache ${fmtBytes(cfg.bytes)}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(6.dp))
+        CacheBar(cfg, null, null, barHeight = 12.dp)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            buildAnnotatedString {
+                withStyle(SpanStyle(color = AheadCol, fontWeight = FontWeight.Bold)) { append("• Read Ahead (${ra}%). ") }
+                append("Menyimpan video ke depan agar tidak buffering.\n")
+                withStyle(SpanStyle(color = RewindCol, fontWeight = FontWeight.Bold)) { append("• Rewind (${100 - ra}%). ") }
+                append("Menyimpan video ke belakang agar bisa dimundurkan cepat.\n")
+                withStyle(SpanStyle(color = PreloadCol, fontWeight = FontWeight.Bold)) { append("• Preload (${cfg.preloadPct}%). ") }
+                append("Batas unduhan awal di dalam Read Ahead sebelum video langsung diputar.")
+            },
+            color = Color(0xFFB8BDC8), fontSize = 12.sp, lineHeight = 17.sp
+        )
+    }
+}
+
+/** Panel status kecil di pojok kiri atas player: nama torrent, peers/seeds, kecepatan, ukuran, dan bar cache. */
+@Composable
+fun TorrStatusPanel(
+    t: TorrInfo?, title: String, size: Long, cfg: CacheCfg?, behind: Long?, ahead: Long?, modifier: Modifier = Modifier
+) {
     Column(
-        modifier.fillMaxWidth(0.62f).widthIn(min = 300.dp, max = 460.dp).clip(RoundedCornerShape(20.dp))
-            .background(Color(0xE626282E)).padding(horizontal = 20.dp, vertical = 16.dp)
+        modifier.width(250.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xCC1C1E24))
+            .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
         Text(
-            t?.title?.ifBlank { null } ?: title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Medium,
+            t?.title?.ifBlank { null } ?: title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium,
             maxLines = 1, overflow = TextOverflow.Ellipsis
         )
-        Spacer(Modifier.height(10.dp))
-        Text(statLabel(t).ifEmpty { "PRELOAD TORRENT" }, color = LabelCol, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-        Text(fileName, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Spacer(Modifier.height(6.dp))
-        StatLines(t, fileSize)
-        if (t != null && t.preloaded > 0) {
-            Spacer(Modifier.height(4.dp))
-            Text(kv("Buffer", fmtBytes(t.preloaded)), fontSize = 16.sp)
+        val st = statLabel(t)
+        if (st.isNotEmpty()) Text(st, color = LabelCol, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        Spacer(Modifier.height(3.dp))
+        if (t != null) {
+            Text(
+                buildAnnotatedString {
+                    append(kv("Peers", "${t.activePeers}/${t.totalPeers}")); append("  ")
+                    append(kv("Seeds", "${t.seeds}")); append("  ")
+                    append(kv("Size", fmtBytes(if (size > 0) size else t.torrentSize)))
+                },
+                fontSize = 11.sp, maxLines = 1
+            )
+            Text(
+                buildAnnotatedString {
+                    append(kv("Down", fmtSpeed(t.downSpeed))); append("  ")
+                    append(kv("Up", fmtSpeed(t.upSpeed)))
+                },
+                fontSize = 11.sp, maxLines = 1
+            )
         }
-        Spacer(Modifier.height(12.dp))
-        val p = if (t != null && t.preloadSize > 0) (t.preloaded.toFloat() / t.preloadSize).coerceIn(0f, 1f) else 0f
-        LinearProgressIndicator(
-            progress = { p }, color = Accent, trackColor = Color(0x33FFFFFF),
-            modifier = Modifier.fillMaxWidth().height(5.dp)
-        )
+        if (cfg != null) {
+            Spacer(Modifier.height(6.dp))
+            CacheBar(cfg, behind, ahead, barHeight = 10.dp)
+            Spacer(Modifier.height(3.dp))
+            CacheLegend(cfg, behind, ahead)
+        }
     }
 }
 

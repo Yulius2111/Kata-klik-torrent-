@@ -38,6 +38,7 @@ data class TorrInfo(
     val totalPeers: Int,
     val seeds: Int,
     val downSpeed: Double,      // byte per detik
+    val upSpeed: Double,        // byte per detik
     val torrentSize: Long,
     val preloaded: Long,
     val preloadSize: Long,
@@ -191,6 +192,7 @@ object TorrApi {
             totalPeers = j.optInt("total_peers"),
             seeds = j.optInt("connected_seeders"),
             downSpeed = j.optDouble("download_speed", 0.0).let { if (it.isNaN()) 0.0 else it },
+            upSpeed = j.optDouble("upload_speed", 0.0).let { if (it.isNaN()) 0.0 else it },
             torrentSize = j.optLong("torrent_size"),
             preloaded = j.optLong("preloaded_bytes"),
             preloadSize = j.optLong("preload_size"),
@@ -301,6 +303,34 @@ object TorrApi {
         return (endByte.toDouble() / f.length * lenMs).toLong().coerceIn(posMs, lenMs)
     }
 
+    /** Posisi byte (relatif ke seluruh torrent) untuk waktu putar tertentu; lenMs <= 0 -> awal file. */
+    fun posByte(f: TorrFile, posMs: Long, lenMs: Long): Long {
+        if (lenMs <= 0 || f.length <= 0) return f.offset
+        return f.offset + (f.length * (posMs.toDouble() / lenMs)).toLong().coerceIn(0L, f.length - 1)
+    }
+
+    /** Byte yang sudah ada di cache secara berurutan: (di belakang posisi, di depan posisi). */
+    fun cacheFill(c: CacheState, f: TorrFile, posByte: Long): Pair<Long, Long> {
+        if (c.pieceLen <= 0 || f.length <= 0) return Pair(0L, 0L)
+        val fileEnd = f.offset + f.length
+        val first = (f.offset / c.pieceLen).toInt()
+        val last = ((fileEnd - 1) / c.pieceLen).toInt()
+        val p = (posByte / c.pieceLen).toInt().coerceIn(first, last)
+        var ahead = 0L
+        if (p in c.done) {
+            var q = p
+            while (q < last && (q + 1) in c.done) q++
+            ahead = (minOf((q + 1) * c.pieceLen, fileEnd) - posByte).coerceAtLeast(0L)
+        }
+        var q = p - 1
+        var behind = 0L
+        if (q >= first && q in c.done) {
+            while (q > first && (q - 1) in c.done) q--
+            behind = (p * c.pieceLen - maxOf(q * c.pieceLen, f.offset)).coerceAtLeast(0L)
+        }
+        return Pair(behind, ahead)
+    }
+
     // ---------- pengaturan ----------
 
     fun settings(): JSONObject = JSONObject(request("POST", "/settings", JSONObject().put("action", "get").toString(), 5000))
@@ -324,6 +354,61 @@ object TorrServer {
     private fun ffprobe(ctx: Context) = File(ctx.filesDir, "ffprobe")
     fun hasFfprobe(ctx: Context) = ffprobe(ctx).exists()
     private fun dataDir(ctx: Context) = File(ctx.filesDir, "torrserver_data").apply { mkdirs() }
+
+    // ---------- penyimpanan permanen (tetap ada setelah app di-uninstall) ----------
+
+    /** Folder di penyimpanan bersama; null bila belum ada izin tulis. */
+    @Suppress("DEPRECATION")
+    fun store(): File? = try {
+        val d = File(android.os.Environment.getExternalStorageDirectory(), "KlikTorrentEngine")
+        if (!d.exists()) d.mkdirs()
+        val t = File(d, ".w")
+        t.writeText("1"); t.delete()
+        d
+    } catch (_: Exception) { null }
+
+    private fun copyFile(from: File, to: File) {
+        val tmp = File(to.parentFile, to.name + ".tmp")
+        from.inputStream().use { i -> FileOutputStream(tmp).use { i.copyTo(it) } }
+        if (to.exists()) to.delete()
+        if (!tmp.renameTo(to)) { tmp.delete(); throw IOException("Gagal menyalin ${to.name}") }
+    }
+
+    private fun backup(f: File, name: String) {
+        try { val s = store() ?: return; copyFile(f, File(s, name)) } catch (_: Exception) {}
+    }
+
+    /** Salin server / ffprobe dari penyimpanan permanen ke app bila belum ada. Mengembalikan daftar yang dipulihkan. */
+    fun restore(ctx: Context): List<String> {
+        val out = ArrayList<String>()
+        val s = store() ?: return out
+        try {
+            val sv = File(s, "torrserver")
+            if (!file(ctx).exists() && sv.isFile && sv.length() > 1_000_000L) {
+                copyFile(sv, file(ctx)); file(ctx).setExecutable(true, false); out.add("TorrServer")
+            }
+            val fp = File(s, "ffprobe")
+            if (!ffprobe(ctx).exists() && fp.isFile && fp.length() > 100_000L) {
+                copyFile(fp, ffprobe(ctx)); ffprobe(ctx).setExecutable(true, false); out.add("ffprobe")
+            }
+        } catch (_: Exception) {}
+        return out
+    }
+
+    /** Ringkasan isi penyimpanan permanen: (server ada?, ffprobe ada?) atau null bila tidak ada izin. */
+    fun storeInfo(): Pair<Boolean, Boolean>? {
+        val s = store() ?: return null
+        return Pair(File(s, "torrserver").isFile, File(s, "ffprobe").isFile)
+    }
+
+    /** Hapus semua data: server, ffprobe, data server, dan salinan permanen. */
+    fun clearData(ctx: Context) {
+        stop(ctx)
+        file(ctx).delete()
+        ffprobe(ctx).delete()
+        File(ctx.filesDir, "torrserver_data").deleteRecursively()
+        try { store()?.deleteRecursively() } catch (_: Exception) {}
+    }
 
     @Suppress("DEPRECATION")
     fun arch(): String {
@@ -437,6 +522,7 @@ object TorrServer {
                 dest.delete()
                 throw IOException("Gagal mengatur izin eksekusi")
             }
+            backup(dest, "torrserver")
         } finally {
             if (tmp.exists()) tmp.delete()
         }
@@ -445,6 +531,7 @@ object TorrServer {
     fun delete(ctx: Context) {
         stop(ctx)
         file(ctx).delete()
+        try { store()?.let { File(it, "torrserver").delete() } } catch (_: Exception) {}
     }
 
     fun installFfprobe(ctx: Context, onProgress: (Int) -> Unit) {
@@ -475,12 +562,16 @@ object TorrServer {
                 f.delete()
                 throw IOException("Gagal memasang FFProbe")
             }
+            backup(f, "ffprobe")
         } finally {
             if (zip.exists()) zip.delete()
         }
     }
 
-    fun deleteFfprobe(ctx: Context) { ffprobe(ctx).delete() }
+    fun deleteFfprobe(ctx: Context) {
+        ffprobe(ctx).delete()
+        try { store()?.let { File(it, "ffprobe").delete() } } catch (_: Exception) {}
+    }
 
     // ---------- jalankan / hentikan ----------
 
@@ -507,6 +598,7 @@ object TorrServer {
     /** Pastikan server berjalan dan menjawab. Blok sampai [timeoutSec] detik. */
     fun ensureRunning(ctx: Context, timeoutSec: Int): Boolean {
         if (TorrApi.echo().isNotEmpty()) return true
+        if (!isInstalled(ctx)) restore(ctx)
         if (!isInstalled(ctx)) return false
         start(ctx)
         var n = 0

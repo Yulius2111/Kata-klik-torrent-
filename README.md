@@ -1,4 +1,4 @@
-# KataKlik Torrent
+# Klik Torrent Engine
 Pemutar torrent (mesin **TorrServer**) + pemutar video LibVLC + terjemah subtitle klik-kata **offline** (Google ML Kit).
 
 ## Yang baru di v6
@@ -10,6 +10,14 @@ Pemutar torrent (mesin **TorrServer**) + pemutar video LibVLC + terjemah subtitl
 - **Kartu preload** (peers, seeds, kecepatan, ukuran, buffer). Tampil/sembunyi di panel Setting player > **Preload**.
 - **Seek bar baru**: merah = bagian yang pernah diputar, titik = posisi, merah lebih terang di depan titik = buffer yang sudah terunduh. Posisinya dinaikkan.
 
+## Yang baru di v6.1
+- Nama **Klik Torrent Engine**, applicationId `com.gidic.kliktorrent` dan kunci tanda tangan baru (tidak bentrok dengan app lama).
+- **Subtitle online** default lewat Stremio OpenSubtitles v3; bila tidak ketemu, lapis 2 `opensubtitles.strem.io/stremio/v1`; terakhir akun opensubtitles.com (opsional).
+- **Server dan ffprobe disimpan permanen** di folder `KlikTorrentEngine` di penyimpanan: tidak hilang saat uninstall. Layar TorrServer punya **Cek data tersimpan** dan **Hapus data**.
+- **Pengaturan cache**: bar penjelasan Rewind / Preload / Read Ahead.
+- **Mulai putar** begitu Preload (mis. 2%) terisi, tanpa menunggu sisanya.
+- **Info status** torrent di pojok player (nama, peers/seeds, down/up, size, bar cache berisi air). Sembunyi otomatis setelah preload; tampilkan lagi lewat Setting > Info status torrent (paling atas).
+
 ## Cara pakai
 1. Buka app > titik tiga > **TorrServer** > **Install / update server** (perlu internet, sekali saja).
 2. Kembali ke depan, tempel magnet, tekan **Play**.
@@ -20,10 +28,10 @@ Pemutar torrent (mesin **TorrServer**) + pemutar video LibVLC + terjemah subtitl
 
 ## Build otomatis (GitHub)
 1. Pasang `.github/workflows/blank.yml` di repo (manual sekali; workflow tidak bisa dipasang lewat ZIP).
-2. Upload `KataKlik-Torrent.zip` ke root repo. Workflow mengekstrak ZIP, mengganti source lama, menghapus ZIP, lalu membuild.
-3. APK ada di tab **Releases** (`KataKlik-Torrent.apk`) dan di Actions > Artifacts.
+2. Upload `KlikTorrentEngine.zip` ke root repo. Workflow mengekstrak ZIP, mengganti source lama, menghapus ZIP, lalu membuild.
+3. APK ada di tab **Releases** (`KlikTorrentEngine.apk`) dan di Actions > Artifacts.
 
-Tanda tangan memakai kunci tetap `app/kataklik.keystore`.
+Tanda tangan memakai kunci tetap `app/kliktorrent.keystore`.
 
 ## Fitur bawaan sebelumnya (v3-v5)
 - **Muncul di "Open with"**: KataKlik terdaftar sebagai pemutar video (file manager, browser, app lain). Menerima `content://`, `file://`, `http://`, `https://` dengan tipe video (MKV, MP4, WebM, HLS, dll) dan juga tautan tanpa tipe yang berakhiran ekstensi video.
@@ -55,7 +63,7 @@ Tanda tangan memakai kunci tetap `app/kataklik.keystore`.
 2. Upload `KataKlik-v4.zip` ke root repo. Workflow mengekstrak ZIP, mengganti source lama, menghapus ZIP, lalu membuild.
 3. APK ada di tab **Releases** (`KataKlik-v4.apk`) dan di Actions > Artifacts.
 
-APK hanya arm64-v8a. Tanda tangan memakai kunci tetap `app/kataklik.keystore`, jadi build berikutnya bisa menimpa app tanpa uninstall.
+APK hanya arm64-v8a. Tanda tangan memakai kunci tetap `app/kliktorrent.keystore`, jadi build berikutnya bisa menimpa app tanpa uninstall.
 
 ## Catatan
 - Extract Subtitle menulis `.srt` di folder video, jadi butuh izin **akses semua file**.

@@ -218,7 +218,7 @@ fun SettingsScreen(s: AppSettings, onBack: () -> Unit, onServer: () -> Unit) {
             TorrSettingsSection(onServer)
 
             SectionTitle("PLAYER")
-            SwitchRow("Tampilkan preload torrent", s.showPreload) { s.showPreload = it }
+            SwitchRow("Tampilkan info status saat mulai putar torrent", s.showPreload) { s.showPreload = it }
             Text(
                 "Kartu info peers, kecepatan, dan buffer saat torrent dimuat sebelum video mulai. Bisa juga diubah dari tombol Setting di player.",
                 color = Muted, fontSize = 12.sp
@@ -333,6 +333,14 @@ private fun TorrSettingsSection(onServer: () -> Unit) {
     SwitchRow("Use disk for cache", useDisk) { useDisk = it }
     NumField("Download rate limit (KB/s, 0 = tanpa batas)", dl) { dl = it }
     NumField("Upload rate limit (KB/s, 0 = tanpa batas)", ul) { ul = it }
+    Spacer(Modifier.height(8.dp))
+    CacheExplain(
+        CacheCfg(
+            (cacheMb.toLongOrNull() ?: 100L).coerceAtLeast(8L) * 1048576L,
+            (readAhead.toIntOrNull() ?: 90).coerceIn(5, 100),
+            (preloadCache.toIntOrNull() ?: 2).coerceIn(0, 100)
+        )
+    )
     Spacer(Modifier.height(10.dp))
     Box(
         Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(14.dp))
@@ -385,6 +393,9 @@ private fun SquareBtn(onClick: () -> Unit, content: @Composable () -> Unit) {
 @Composable
 fun PlayerSettingsPanel(
     s: AppSettings,
+    isTorrent: Boolean,
+    statusVisible: Boolean,
+    onStatusVisible: (Boolean) -> Unit,
     audioTracks: List<Pair<Int, String>>,
     curAudio: Int,
     onPickAudio: (Int) -> Unit,
@@ -404,6 +415,20 @@ fun PlayerSettingsPanel(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Setting", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
             Box(Modifier.size(40.dp).clickable(onClick = onClose), contentAlignment = Alignment.Center) { CloseIcon(Color.White) }
+        }
+
+        if (isTorrent) {
+            PanelLabel("INFO STATUS TORRENT")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for ((label, show) in listOf("Tampil" to true, "Sembunyi" to false)) {
+                    val on = statusVisible == show
+                    Box(
+                        Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(12.dp))
+                            .background(if (on) Accent else Color(0x33FFFFFF)).clickable { onStatusVisible(show) },
+                        contentAlignment = Alignment.Center
+                    ) { Text(label, color = if (on) OnAccent else Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
+                }
+            }
         }
 
         PanelLabel("SUBTITLE")
@@ -528,20 +553,6 @@ fun PlayerSettingsPanel(
                     Box(
                         Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(12.dp))
                             .background(if (on) Accent else Color(0x33FFFFFF)).clickable { s.fill = fill },
-                        contentAlignment = Alignment.Center
-                    ) { Text(label, color = if (on) OnAccent else Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
-                }
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Preload", color = Color.White, fontSize = 15.sp, modifier = Modifier.width(64.dp))
-            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for ((label, show) in listOf("Tampil" to true, "Sembunyi" to false)) {
-                    val on = s.showPreload == show
-                    Box(
-                        Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(12.dp))
-                            .background(if (on) Accent else Color(0x33FFFFFF)).clickable { s.showPreload = show },
                         contentAlignment = Alignment.Center
                     ) { Text(label, color = if (on) OnAccent else Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
                 }
