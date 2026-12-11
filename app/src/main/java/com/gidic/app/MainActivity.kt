@@ -1347,8 +1347,6 @@ fun KataKlikApp(activity: MainActivity) {
             }
 
             showServer -> ServerScreen(onBack = { showServer = false })
-            showDownloads -> DownloadScreen(onBack = { showDownloads = false })
-
             showSettings -> SettingsScreen(
                 s = s,
                 onBack = { showSettings = false },
@@ -1371,15 +1369,21 @@ fun KataKlikApp(activity: MainActivity) {
                 onClear = { if (history.items.isNotEmpty()) confirmClear = true }
             )
 
-            else -> HomeScreen(
-                link = linkText,
-                onLinkChange = { linkText = it },
-                onPlay = { startTorrent(linkText) },
-                onVocab = { showVocab = true },
-                onSettings = { showSettings = true },
-                onServer = { showServer = true },
-                onDownloads = { showDownloads = true }
-            )
+            else -> Column(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    if (showDownloads) DownloadScreen(onBack = { showDownloads = false })
+                    else HomeScreen(
+                        link = linkText,
+                        onLinkChange = { linkText = it },
+                        onPlay = { startTorrent(linkText) },
+                        onVocab = { showVocab = true },
+                        onSettings = { showSettings = true },
+                        onServer = { showServer = true },
+                        onDownloads = { showDownloads = true }
+                    )
+                }
+                HomeTabs(selected = if (showDownloads) 1 else 0, onSelect = { showDownloads = it == 1 })
+            }
         }
     }
 

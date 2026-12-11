@@ -455,15 +455,26 @@ private fun CacheLegend(cfg: CacheCfg, behind: Long?, ahead: Long?) {
     val rewindCap = cfg.bytes * (100 - ra) / 100
     val aheadCap = cfg.bytes * ra / 100
     val preCap = cfg.bytes * cfg.preloadPct.coerceIn(0, 100) / 100
-    fun part(name: String, pct: Int, cap: Long, have: Long?, col: Color) = buildAnnotatedString {
-        withStyle(SpanStyle(color = col, fontWeight = FontWeight.Bold)) { append(name) }
-        append(" $pct% ")
-        append(if (have != null) "${fmtBytes(minOf(have, cap))}/${fmtBytes(cap)}" else fmtBytes(cap))
+    @Composable
+    fun Cell(name: String, pct: Int, cap: Long, have: Long?, col: Color, mod: Modifier) {
+        Column(mod) {
+            Text(
+                buildAnnotatedString {
+                    withStyle(SpanStyle(color = col, fontWeight = FontWeight.Bold)) { append(name) }
+                    append(" $pct%")
+                },
+                color = Color(0xFFC9CDD6), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Clip
+            )
+            Text(
+                if (have != null) "${fmtBytes(minOf(have, cap))}/${fmtBytes(cap)}" else fmtBytes(cap),
+                color = Color(0xFF9AA3B2), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Clip
+            )
+        }
     }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(part("Rewind", 100 - ra, rewindCap, behind, RewindCol), color = Color(0xFFC9CDD6), fontSize = 10.sp, maxLines = 1)
-        Text(part("Preload", cfg.preloadPct, preCap, ahead?.let { minOf(it, preCap) }, PreloadCol), color = Color(0xFFC9CDD6), fontSize = 10.sp, maxLines = 1)
-        Text(part("Ahead", ra, aheadCap, ahead, AheadCol), color = Color(0xFFC9CDD6), fontSize = 10.sp, maxLines = 1)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Cell("Rewind", 100 - ra, rewindCap, behind, RewindCol, Modifier.weight(1f))
+        Cell("Preload", cfg.preloadPct, preCap, ahead?.let { minOf(it, preCap) }, PreloadCol, Modifier.weight(1f))
+        Cell("Ahead", ra, aheadCap, ahead, AheadCol, Modifier.weight(1f))
     }
 }
 
@@ -732,5 +743,25 @@ fun TorrSeekBar(
         }
         drawCircle(SeekWatched.copy(alpha = 0.28f), 12.dp.toPx() * thumbK, Offset(tx, cy))
         drawCircle(SeekWatched, 7.dp.toPx() * thumbK, Offset(tx, cy))
+    }
+}
+
+
+/** Tab bawah layar depan: Torrent / Tool Download Manager. */
+@Composable
+fun HomeTabs(selected: Int, onSelect: (Int) -> Unit) {
+    Row(Modifier.fillMaxWidth().background(Panel).navigationBarsPadding()) {
+        for ((i, label) in listOf("Torrent", "Tool Download Manager").withIndex()) {
+            val on = selected == i
+            val col by androidx.compose.animation.animateColorAsState(if (on) Accent else Muted, label = "tab")
+            Column(
+                Modifier.weight(1f).clickable { onSelect(i) }.padding(vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(label, color = col, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal)
+                Spacer(Modifier.height(4.dp))
+                Box(Modifier.width(28.dp).height(3.dp).clip(RoundedCornerShape(2.dp)).background(if (on) Accent else Color.Transparent))
+            }
+        }
     }
 }

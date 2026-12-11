@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 enum class DlState(val label: String) { QUEUED("Queued"), DOWNLOADING("Downloading"), COMPLETED("Completed"), CANCELED("Canceled"), FAILED("Failed") }
 
-class DlItem(val id: Long, val url: String, val name: String, val total: Long, val dest: File) {
+class DlItem(val id: Long, val url: String, val name: String, val total: Long, val dest: File, val torrHash: String? = null) {
     var state by mutableStateOf(DlState.QUEUED)
     var downloaded by mutableStateOf(0L)
     var speed by mutableStateOf(0.0)          // byte per detik
@@ -63,11 +63,11 @@ object DownloadCenter {
 
     class Meta(val total: Long, val name: String, val finalUrl: String)
 
-    private fun open(url: String, method: String, range: String?): HttpURLConnection {
+    private fun open(url: String, method: String, range: String?, readMs: Int = 20000): HttpURLConnection {
         var u = url
         for (i in 0 until 6) {
             val c = URL(u).openConnection() as HttpURLConnection
-            c.connectTimeout = 15000; c.readTimeout = 20000
+            c.connectTimeout = 15000; c.readTimeout = readMs
             c.instanceFollowRedirects = false
             c.requestMethod = method
             c.setRequestProperty("User-Agent", UA)
@@ -145,6 +145,54 @@ object DownloadCenter {
         }
     }
 
+    fun isTorrentInput(s: String): Boolean {
+        val t = s.trim()
+        if (t.startsWith("magnet:", true)) return true
+        if (Regex("^[0-9a-fA-F]{40}$").matches(t) || Regex("^[A-Za-z2-7]{32}$").matches(t)) return true
+        return try { URL(t).path.endsWith(".torrent", true) } catch (_: Exception) { false }
+    }
+
+    /** Tahan torrent di server selama masih ada unduhan yang memakainya. */
+    fun holds(hash: String): Boolean = items.any {
+        it.torrHash.equals(hash, true) && (it.state == DlState.QUEUED || it.state == DlState.DOWNLOADING)
+    }
+
+    /** Tambahkan magnet ke TorrServer lalu ambil daftar file. Panggil dari thread latar. */
+    fun checkMagnet(ctx: Context, raw: String): TorrInfo {
+        val link = TorrApi.normalizeLink(raw) ?: throw Exception("Link magnet / torrent tidak valid.")
+        if (!TorrServer.isInstalled(ctx)) throw Exception("TorrServer belum terpasang. Pasang lewat menu titik tiga > TorrServer.")
+        if (!TorrServer.ensureRunning(ctx, 25)) throw Exception("TorrServer tidak bisa dijalankan.")
+        val added = try { TorrApi.add(link) } catch (e: Exception) { throw Exception("Gagal menambahkan torrent: ${e.message ?: "tidak ada respons"}") }
+        val info = if (added.files.isNotEmpty()) added else TorrApi.waitFiles(added.hash) { true }
+        if (info == null || info.files.isEmpty()) {
+            TorrApi.dropNow(added.hash)
+            throw Exception("Info torrent tidak didapat (tidak ada peer?). Coba lagi.")
+        }
+        return info
+    }
+
+    /** Tambah file-file torrent (hasil checkMagnet) ke antrian. Mengembalikan pesan error bila ada file yang tidak muat. Thread utama. */
+    fun addTorrentFiles(ctx: Context, info: TorrInfo, files: List<TorrFile>): String? {
+        var added = 0
+        for (f in files) {
+            if (items.size >= MAX_ITEMS) break
+            val dest = uniqueFile(destDir(ctx), clean(f.name))
+            items.add(0, DlItem(nextId++, TorrApi.streamUrl(info.hash, f), f.name, f.length, dest, info.hash))
+            added++
+        }
+        if (added == 0) {
+            if (!holds(info.hash)) TorrApi.dropAsync(info.hash)
+            return "Antrian penuh (maksimal $MAX_ITEMS). Hapus salah satu dulu."
+        }
+        pump(ctx.applicationContext)
+        return if (added < files.size) "Hanya $added dari ${files.size} file yang muat di antrian." else null
+    }
+
+    private fun releaseTorrent(it: DlItem) {
+        val h = it.torrHash ?: return
+        if (!holds(h)) TorrApi.dropAsync(h)
+    }
+
     /** Tambah ke atas antrian. Thread utama. */
     fun add(ctx: Context, url: String, meta: Meta): String? {
         if (items.size >= MAX_ITEMS) return "Antrian penuh (maksimal $MAX_ITEMS). Hapus salah satu dulu."
@@ -157,7 +205,7 @@ object DownloadCenter {
     fun cancel(ctx: Context, it: DlItem) {
         if (it.state == DlState.QUEUED || it.state == DlState.DOWNLOADING) {
             it.cancelFlag.set(true)
-            if (it.state == DlState.QUEUED) it.state = DlState.CANCELED
+            if (it.state == DlState.QUEUED) { it.state = DlState.CANCELED; releaseTorrent(it) }
         }
         pump(ctx.applicationContext)
     }
@@ -166,6 +214,7 @@ object DownloadCenter {
         cancel(ctx, it)
         items.remove(it)
         if (it.state != DlState.COMPLETED) try { File(it.dest.path + ".part").delete() } catch (_: Exception) {}
+        releaseTorrent(it)
         pump(ctx.applicationContext)
     }
 
@@ -191,8 +240,8 @@ object DownloadCenter {
         val part = File(it.dest.path + ".part")
         var conn: HttpURLConnection? = null
         try {
-            conn = open(it.url, "GET", null)
-            if (conn.responseCode != 200) throw Exception("HTTP ${conn.responseCode}")
+            conn = open(it.url, "GET", null, if (it.torrHash != null) 180_000 else 20000)
+            if (conn.responseCode != 200 && conn.responseCode != 206) throw Exception("HTTP ${conn.responseCode}")
             var lastT = System.currentTimeMillis()
             var lastB = 0L
             var ema = 0.0
@@ -234,7 +283,7 @@ object DownloadCenter {
         } finally {
             try { conn?.disconnect() } catch (_: Exception) {}
             it.speed = 0.0
-            main.post { pump(app) }
+            main.post { releaseTorrent(it); pump(app) }
         }
     }
 }

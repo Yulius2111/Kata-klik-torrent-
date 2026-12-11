@@ -26,6 +26,10 @@ Pemutar torrent (mesin **TorrServer**) + pemutar video LibVLC + terjemah subtitl
 - Kecepatan di semua info memakai MB/s atau KB/s. Panel status punya baris progres preload beranimasi.
 - Animasi halus pada kontrol player. Terjemahan tetap Inggris ke Indonesia.
 
+## Yang baru di v6.3
+- **Tool Download Manager** sekarang mengunduh **magnet torrent lewat TorrServer** (file dibaca dari stream server lalu disimpan ke `Download/KlikTorrentEngine`). Torrent berisi banyak file: pilih file yang mau diunduh. URL file biasa (http/https) tetap didukung.
+- Legend bar cache di panel status diperbaiki: Rewind, Preload, Ahead tampil lengkap tanpa tumpang tindih.
+
 ## Cara pakai
 1. Buka app > titik tiga > **TorrServer** > **Install / update server** (perlu internet, sekali saja).
 2. Kembali ke depan, tempel magnet, tekan **Play**.

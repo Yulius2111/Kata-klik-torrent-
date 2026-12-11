@@ -95,6 +95,10 @@ fun DownloadScreen(onBack: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     val dlItems = DownloadCenter.items
 
+    var status by remember { mutableStateOf("") }
+    var pending by remember { mutableStateOf<TorrInfo?>(null) }
+    val picked = remember { mutableStateListOf<Int>() }
+
     fun check() {
         if (busy) return
         if (dlItems.size >= DownloadCenter.MAX_ITEMS) { error = "Antrian penuh (maksimal ${DownloadCenter.MAX_ITEMS}). Hapus salah satu dulu."; return }
@@ -102,14 +106,74 @@ fun DownloadScreen(onBack: () -> Unit) {
         busy = true; error = null
         scope.launch {
             try {
-                val meta = withContext(Dispatchers.IO) { DownloadCenter.check(u) }
-                val err = DownloadCenter.add(ctx, u, meta)
-                if (err != null) error = err else url = ""
+                if (DownloadCenter.isTorrentInput(u)) {
+                    status = "Mengambil info torrent lewat TorrServer…"
+                    val info = withContext(Dispatchers.IO) { DownloadCenter.checkMagnet(ctx, u) }
+                    val files = info.files
+                    if (files.size == 1) {
+                        val err = DownloadCenter.addTorrentFiles(ctx, info, files)
+                        if (err != null) error = err else url = ""
+                    } else {
+                        picked.clear()
+                        // File terbesar dipilih dulu (biasanya videonya)
+                        files.maxByOrNull { it.length }?.let { picked.add(it.id) }
+                        pending = info
+                    }
+                } else {
+                    val meta = withContext(Dispatchers.IO) { DownloadCenter.check(u) }
+                    val err = DownloadCenter.add(ctx, u, meta)
+                    if (err != null) error = err else url = ""
+                }
             } catch (e: Exception) {
                 error = e.message ?: "URL tidak valid."
             }
+            status = ""
             busy = false
         }
+    }
+
+    pending?.let { info ->
+        val free = DownloadCenter.MAX_ITEMS - dlItems.size
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pending = null; if (!DownloadCenter.holds(info.hash)) TorrApi.dropAsync(info.hash) },
+            title = { Text("Pilih file (maks $free)") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    items(info.files, key = { it.id }) { f ->
+                        val on = f.id in picked
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                if (on) picked.remove(f.id) else if (picked.size < free) picked.add(f.id)
+                            }.padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            androidx.compose.material3.Checkbox(checked = on, onCheckedChange = null)
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(f.name, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(fmtBytes(f.length), fontSize = 11.sp, color = Muted)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    enabled = picked.isNotEmpty(),
+                    onClick = {
+                        val sel = info.files.filter { it.id in picked }
+                        pending = null
+                        val err = DownloadCenter.addTorrentFiles(ctx, info, sel)
+                        if (err != null) error = err else url = ""
+                    }
+                ) { Text("Tambah") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    pending = null; if (!DownloadCenter.holds(info.hash)) TorrApi.dropAsync(info.hash)
+                }) { Text("Batal") }
+            }
+        )
     }
 
     Column(Modifier.fillMaxSize().background(Bg)) {
@@ -118,7 +182,7 @@ fun DownloadScreen(onBack: () -> Unit) {
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = url, onValueChange = { url = it; error = null },
-                label = { Text("URL file") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+                label = { Text("Magnet torrent atau URL file") }, singleLine = true, modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(8.dp))
             Box(
@@ -130,6 +194,7 @@ fun DownloadScreen(onBack: () -> Unit) {
                 if (busy) CircularProgressIndicator(color = Color.White, modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
                 else Text("Check & Add", color = OnAccent, fontSize = 15.sp, fontWeight = FontWeight.Medium)
             }
+            if (status.isNotEmpty()) Text(status, color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
             error?.let { Text(it, color = Color(0xFFE88F8F), fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
             Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Antrian ${dlItems.size}/${DownloadCenter.MAX_ITEMS} · maks ${DownloadCenter.MAX_ACTIVE} aktif", color = Muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
@@ -154,7 +219,7 @@ fun DownloadScreen(onBack: () -> Unit) {
             }
             if (dlItems.isEmpty()) {
                 Text(
-                    "Belum ada unduhan. Tempel URL file lalu tekan Check & Add. Unduhan berjalan di latar dengan notifikasi progres dan tersimpan di folder Download/KlikTorrentEngine.",
+                    "Belum ada unduhan. Tempel link magnet (diunduh lewat TorrServer) atau URL file, lalu tekan Check & Add. Unduhan berjalan di latar dengan notifikasi progres dan tersimpan di folder Download/KlikTorrentEngine.",
                     color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 16.dp)
                 )
             }

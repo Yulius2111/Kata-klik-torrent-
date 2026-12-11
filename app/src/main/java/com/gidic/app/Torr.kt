@@ -204,7 +204,15 @@ object TorrApi {
         return parse(JSONObject(request("POST", "/torrents", body, 6000)))
     }
 
+    /** Buang torrent dari server, kecuali masih dipakai Download Manager. */
     fun drop(hash: String) {
+        if (DownloadCenter.holds(hash)) return
+        dropNow(hash)
+    }
+
+    fun dropAsync(hash: String) { Thread { dropNow(hash) }.start() }
+
+    fun dropNow(hash: String) {
         try {
             request("POST", "/torrents", JSONObject().put("action", "drop").put("hash", hash).toString(), 6000)
         } catch (_: Exception) {}
